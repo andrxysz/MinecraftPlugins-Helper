@@ -8,14 +8,19 @@ plugins {
 group = "dev.edminecraft"
 version = "0.1.0-SNAPSHOT"
 
-val localIdePath = providers.gradleProperty("localIdePath")
-    .orElse("C:/Program Files/JetBrains/IntelliJ IDEA 2025.3.1.1")
+val intellijPlatformVersion = providers.gradleProperty("intellijPlatformVersion")
+    .orElse("2025.2.6.1")
+val localIdePath = providers.gradleProperty("localIdePath").orNull
 
 dependencies {
     implementation("com.google.code.gson:gson:2.11.0")
 
     intellijPlatform {
-        local(localIdePath)
+        if (localIdePath.isNullOrBlank()) {
+            intellijIdeaCommunity(intellijPlatformVersion)
+        } else {
+            local(localIdePath)
+        }
         testFramework(TestFrameworkType.Platform)
     }
 }
@@ -23,7 +28,7 @@ dependencies {
 intellijPlatform {
     pluginConfiguration {
         ideaVersion {
-            sinceBuild = "253"
+            sinceBuild = "252"
         }
         changeNotes = """
             Initial development preview with a Minecraft server tool window.

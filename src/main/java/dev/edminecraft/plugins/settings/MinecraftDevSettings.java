@@ -27,6 +27,7 @@ public final class MinecraftDevSettings implements PersistentStateComponent<Mine
 
     public static final class SettingsState {
         public String spigotJarPath = "";
+        public String minecraftVersion = "1.8.9";
         public int serverPort = 25565;
         public int restartDebounceMillis = 1800;
     }

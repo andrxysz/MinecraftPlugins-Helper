@@ -17,6 +17,7 @@ import dev.edminecraft.plugins.settings.MinecraftDevSettings;
 import org.jetbrains.annotations.NotNull;
 
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JSpinner;
@@ -34,6 +35,7 @@ public final class MinecraftDevPanel extends JBPanel<MinecraftDevPanel> implemen
     private final MinecraftServerService serverService;
     private final MinecraftDevSettings settings;
     private final TextFieldWithBrowseButton spigotJarField = new TextFieldWithBrowseButton();
+    private final JComboBox<String> minecraftVersionComboBox = new JComboBox<>();
     private final JSpinner portSpinner = new JSpinner(new SpinnerNumberModel(25565, 1024, 65535, 1));
     private final JSpinner debounceSpinner = new JSpinner(new SpinnerNumberModel(1800, 250, 15000, 250));
     private final JBTextArea logArea = new JBTextArea();
@@ -48,6 +50,7 @@ public final class MinecraftDevPanel extends JBPanel<MinecraftDevPanel> implemen
 
         setBorder(JBUI.Borders.empty(10));
         configureBrowseFields();
+        reloadMinecraftVersions();
         loadSettingsIntoForm();
         add(buildSettingsPanel(), BorderLayout.NORTH);
         add(buildConsolePanel(), BorderLayout.CENTER);
@@ -79,9 +82,19 @@ public final class MinecraftDevPanel extends JBPanel<MinecraftDevPanel> implemen
         panel.setBorder(JBUI.Borders.emptyBottom(8));
 
         addRow(panel, 0, "Server JAR", spigotJarField);
-        addRow(panel, 1, "Server port", portSpinner);
-        addRow(panel, 2, "Restart debounce", debounceSpinner);
+        addRow(panel, 1, "Client version", buildVersionSelector());
+        addRow(panel, 2, "Server port", portSpinner);
+        addRow(panel, 3, "Restart debounce", debounceSpinner);
 
+        return panel;
+    }
+
+    private JComponent buildVersionSelector() {
+        JPanel panel = new JPanel(new BorderLayout(JBUI.scale(6), 0));
+        JButton refreshButton = new JButton("Refresh");
+        refreshButton.addActionListener(event -> reloadMinecraftVersions());
+        panel.add(minecraftVersionComboBox, BorderLayout.CENTER);
+        panel.add(refreshButton, BorderLayout.EAST);
         return panel;
     }
 
@@ -169,6 +182,7 @@ public final class MinecraftDevPanel extends JBPanel<MinecraftDevPanel> implemen
             return;
         }
         spigotJarField.setText(state.spigotJarPath);
+        selectMinecraftVersion(state.minecraftVersion);
         portSpinner.setValue(state.serverPort);
         debounceSpinner.setValue(state.restartDebounceMillis);
     }
@@ -179,6 +193,8 @@ public final class MinecraftDevPanel extends JBPanel<MinecraftDevPanel> implemen
             return;
         }
         state.spigotJarPath = spigotJarField.getText().trim();
+        Object selectedVersion = minecraftVersionComboBox.getSelectedItem();
+        state.minecraftVersion = selectedVersion == null ? "1.8.9" : selectedVersion.toString();
         state.serverPort = ((Number) portSpinner.getValue()).intValue();
         state.restartDebounceMillis = ((Number) debounceSpinner.getValue()).intValue();
         appendLogLine("Settings saved.");
@@ -191,6 +207,38 @@ public final class MinecraftDevPanel extends JBPanel<MinecraftDevPanel> implemen
         }
         commandField.setText("");
         serverService.sendServerCommand(command);
+    }
+
+    private void reloadMinecraftVersions() {
+        Object selectedItem = minecraftVersionComboBox.getSelectedItem();
+        String selectedVersion = selectedItem == null ? currentConfiguredVersion() : selectedItem.toString();
+        minecraftVersionComboBox.removeAllItems();
+        for (String version : serverService.listInstalledMinecraftVersions()) {
+            minecraftVersionComboBox.addItem(version);
+        }
+        selectMinecraftVersion(selectedVersion);
+    }
+
+    private void selectMinecraftVersion(@NotNull String version) {
+        boolean found = false;
+        for (int index = 0; index < minecraftVersionComboBox.getItemCount(); index++) {
+            if (version.equals(minecraftVersionComboBox.getItemAt(index))) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            minecraftVersionComboBox.addItem(version);
+        }
+        minecraftVersionComboBox.setSelectedItem(version);
+    }
+
+    private String currentConfiguredVersion() {
+        MinecraftDevSettings.SettingsState state = settings.getState();
+        if (state == null || state.minecraftVersion == null || state.minecraftVersion.isBlank()) {
+            return "1.8.9";
+        }
+        return state.minecraftVersion;
     }
 
     private void appendLogLine(@NotNull String line) {

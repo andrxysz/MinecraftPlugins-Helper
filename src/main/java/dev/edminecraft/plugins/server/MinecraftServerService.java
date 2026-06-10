@@ -94,6 +94,34 @@ public final class MinecraftServerService implements Disposable {
         logListeners.remove(listener);
     }
 
+    public List<String> listInstalledMinecraftVersions() {
+        Path minecraftRoot = findMinecraftRoot();
+        if (minecraftRoot == null) {
+            return List.of(DEFAULT_CLIENT_VERSION);
+        }
+
+        Path versionsRoot = minecraftRoot.resolve("versions");
+        if (!Files.isDirectory(versionsRoot)) {
+            return List.of(DEFAULT_CLIENT_VERSION);
+        }
+
+        List<String> versions = new ArrayList<>();
+        try (Stream<Path> paths = Files.list(versionsRoot)) {
+            paths.filter(Files::isDirectory)
+                .map(path -> path.getFileName().toString())
+                .filter(version -> isLaunchableMinecraftVersion(versionsRoot, version))
+                .forEach(versions::add);
+        } catch (IOException exception) {
+            LOG.warn(exception);
+        }
+
+        versions.sort(this::compareMinecraftVersionsDescending);
+        if (versions.isEmpty()) {
+            versions.add(DEFAULT_CLIENT_VERSION);
+        }
+        return versions;
+    }
+
     public Path getServerRoot() {
         String basePath = project.getBasePath();
         if (basePath == null || basePath.isBlank()) {
@@ -422,56 +450,57 @@ public final class MinecraftServerService implements Disposable {
     }
 
     private void startVanillaMinecraftClient(@NotNull Path basePath) throws IOException {
+        String clientVersion = selectedMinecraftVersion();
         Path minecraftRoot = findMinecraftRoot();
         if (minecraftRoot == null) {
             appendLog("Minecraft folder was not found. Expected %APPDATA%\\.minecraft on Windows.");
             return;
         }
 
-        Path versionRoot = minecraftRoot.resolve("versions").resolve(DEFAULT_CLIENT_VERSION);
-        Path versionJson = versionRoot.resolve(DEFAULT_CLIENT_VERSION + ".json");
-        Path versionJar = versionRoot.resolve(DEFAULT_CLIENT_VERSION + ".jar");
+        Path versionRoot = minecraftRoot.resolve("versions").resolve(clientVersion);
+        Path versionJson = versionRoot.resolve(clientVersion + ".json");
+        Path versionJar = versionRoot.resolve(clientVersion + ".jar");
         if (!Files.isRegularFile(versionJson) || !Files.isRegularFile(versionJar)) {
-            appendLog("Minecraft " + DEFAULT_CLIENT_VERSION + " is not installed locally.");
-            appendLog("Install/run version " + DEFAULT_CLIENT_VERSION + " once in the official launcher, then use Run Client again.");
+            appendLog("Minecraft " + clientVersion + " is not installed locally.");
+            appendLog("Install/run version " + clientVersion + " once in the official launcher, then use Run Client again.");
             return;
         }
 
         JsonObject version = readJsonObject(versionJson);
         String mainClass = getRequiredString(version, "mainClass", versionJson);
         Path assetsRoot = minecraftRoot.resolve("assets");
-        String assetIndex = getString(version, "assets", DEFAULT_CLIENT_VERSION);
+        String assetIndex = getString(version, "assets", clientVersion);
         Path assetIndexPath = assetsRoot.resolve("indexes").resolve(assetIndex + ".json");
         if (!Files.isRegularFile(assetIndexPath)) {
-            appendLog("Minecraft assets for " + DEFAULT_CLIENT_VERSION + " are missing: " + assetIndexPath);
-            appendLog("Run version " + DEFAULT_CLIENT_VERSION + " once in the official launcher to download assets.");
+            appendLog("Minecraft assets for " + clientVersion + " are missing: " + assetIndexPath);
+            appendLog("Run version " + clientVersion + " once in the official launcher to download assets.");
             return;
         }
 
         Path gameDir = getClientGameDir();
-        Path nativesDir = getClientNativesDir(DEFAULT_CLIENT_VERSION);
+        Path nativesDir = getClientNativesDir(clientVersion);
         Files.createDirectories(gameDir);
         MinecraftRuntimeFiles runtimeFiles = collectMinecraftRuntimeFiles(version, minecraftRoot, versionJar);
         if (!runtimeFiles.missingFiles().isEmpty()) {
-            appendLog("Minecraft " + DEFAULT_CLIENT_VERSION + " is missing " + runtimeFiles.missingFiles().size() + " runtime file(s).");
+            appendLog("Minecraft " + clientVersion + " is missing " + runtimeFiles.missingFiles().size() + " runtime file(s).");
             runtimeFiles.missingFiles().stream()
                 .limit(5)
                 .forEach(path -> appendLog("Missing: " + path));
-            appendLog("Run version " + DEFAULT_CLIENT_VERSION + " once in the official launcher, then use Run Client again.");
+            appendLog("Run version " + clientVersion + " once in the official launcher, then use Run Client again.");
             return;
         }
 
         extractNativeArchives(runtimeFiles.nativeArchives(), nativesDir);
 
         List<String> command = new ArrayList<>();
-        command.add(resolveMinecraftClientJavaCommand(minecraftRoot));
+        command.add(resolveMinecraftClientJavaCommand(minecraftRoot, getRequiredJavaMajor(version)));
         command.add("-Xms512M");
         command.add("-Xmx1024M");
         command.add("-Djava.library.path=" + nativesDir);
         command.add("-cp");
         command.add(String.join(File.pathSeparator, runtimeFiles.classpath()));
         command.add(mainClass);
-        command.addAll(buildMinecraftGameArguments(version, minecraftRoot, gameDir, assetsRoot, assetIndex));
+        command.addAll(buildMinecraftGameArguments(version, minecraftRoot, gameDir, assetsRoot, assetIndex, clientVersion));
         command.add("--server");
         command.add("localhost");
         command.add("--port");
@@ -491,7 +520,7 @@ public final class MinecraftServerService implements Disposable {
             clientProcess = started;
         }
 
-        appendLog("Started Minecraft " + DEFAULT_CLIENT_VERSION + " directly. Connecting to localhost:" + settings().serverPort + ".");
+        appendLog("Started Minecraft " + clientVersion + " directly. Connecting to localhost:" + settings().serverPort + ".");
         pipeClientOutput(started);
         watchClientExit(started);
     }
@@ -728,15 +757,22 @@ public final class MinecraftServerService implements Disposable {
         return "java";
     }
 
-    private String resolveMinecraftClientJavaCommand(@NotNull Path minecraftRoot) {
+    private String resolveMinecraftClientJavaCommand(@NotNull Path minecraftRoot, int requiredJavaMajor) {
         List<Path> candidates = new ArrayList<>();
         if (isWindows()) {
-            candidates.add(minecraftRoot.resolve(Path.of("runtime", "jre-legacy", "windows-x64", "jre-legacy", "bin", "java.exe")));
-            candidates.add(minecraftRoot.resolve(Path.of("runtime", "jre-legacy", "windows-x86", "jre-legacy", "bin", "java.exe")));
-            addJavaCandidate(candidates, System.getenv("JAVA_HOME_8"), "bin", "java.exe");
-            addJavaCandidate(candidates, System.getenv("ProgramFiles"), "Eclipse Adoptium");
-            addJavaCandidate(candidates, System.getenv("ProgramFiles"), "Java");
-            addJavaCandidate(candidates, System.getenv("ProgramFiles"), "Microsoft");
+            if (requiredJavaMajor <= 8) {
+                candidates.add(minecraftRoot.resolve(Path.of("runtime", "jre-legacy", "windows-x64", "jre-legacy", "bin", "java.exe")));
+                candidates.add(minecraftRoot.resolve(Path.of("runtime", "jre-legacy", "windows-x86", "jre-legacy", "bin", "java.exe")));
+                addJavaCandidate(candidates, System.getenv("JAVA_HOME_8"), "bin", "java.exe");
+            } else {
+                candidates.add(minecraftRoot.resolve(Path.of("runtime", "java-runtime-gamma", "windows-x64", "java-runtime-gamma", "bin", "java.exe")));
+                candidates.add(minecraftRoot.resolve(Path.of("runtime", "java-runtime-delta", "windows-x64", "java-runtime-delta", "bin", "java.exe")));
+                candidates.add(minecraftRoot.resolve(Path.of("runtime", "java-runtime-beta", "windows-x64", "java-runtime-beta", "bin", "java.exe")));
+                addJavaCandidate(candidates, System.getenv("JAVA_HOME_" + requiredJavaMajor), "bin", "java.exe");
+            }
+            addJavaCandidate(candidates, System.getenv("ProgramFiles"), "Eclipse Adoptium", requiredJavaMajor);
+            addJavaCandidate(candidates, System.getenv("ProgramFiles"), "Java", requiredJavaMajor);
+            addJavaCandidate(candidates, System.getenv("ProgramFiles"), "Microsoft", requiredJavaMajor);
         }
 
         for (Path candidate : candidates) {
@@ -746,8 +782,31 @@ public final class MinecraftServerService implements Disposable {
             }
         }
 
-        appendLog("Java 8/Minecraft legacy runtime was not auto-detected; using current IDE Java runtime.");
+        appendLog("Java " + requiredJavaMajor + " runtime was not auto-detected; using current IDE Java runtime.");
         return resolveJavaCommand();
+    }
+
+    private void addJavaCandidate(@NotNull List<Path> candidates, String root, String child, int requiredJavaMajor) {
+        addJavaCandidate(candidates, root, child);
+        if (root == null || root.isBlank()) {
+            return;
+        }
+
+        Path base = Path.of(root, child);
+        if (!Files.isDirectory(base)) {
+            return;
+        }
+
+        String required = Integer.toString(requiredJavaMajor);
+        try (Stream<Path> paths = Files.walk(base, 3)) {
+            paths.filter(Files::isRegularFile)
+                .filter(path -> path.getFileName().toString().equalsIgnoreCase("java.exe"))
+                .filter(path -> path.toString().contains(required)
+                    || (requiredJavaMajor >= 17 && path.toString().contains("21")))
+                .forEach(candidates::add);
+        } catch (IOException exception) {
+            LOG.warn(exception);
+        }
     }
 
     private void addJavaCandidate(@NotNull List<Path> candidates, String root, String... children) {
@@ -876,6 +935,41 @@ public final class MinecraftServerService implements Disposable {
 
     private Path getClientNativesDir(@NotNull String version) {
         return getServerRoot().getParent().resolve("client-natives").resolve(version);
+    }
+
+    private boolean isLaunchableMinecraftVersion(@NotNull Path versionsRoot, @NotNull String version) {
+        Path versionRoot = versionsRoot.resolve(version);
+        return Files.isRegularFile(versionRoot.resolve(version + ".json"))
+            && Files.isRegularFile(versionRoot.resolve(version + ".jar"));
+    }
+
+    private int compareMinecraftVersionsDescending(@NotNull String left, @NotNull String right) {
+        List<Integer> leftParts = numericVersionParts(left);
+        List<Integer> rightParts = numericVersionParts(right);
+        int max = Math.max(leftParts.size(), rightParts.size());
+        for (int index = 0; index < max; index++) {
+            int leftPart = index < leftParts.size() ? leftParts.get(index) : 0;
+            int rightPart = index < rightParts.size() ? rightParts.get(index) : 0;
+            if (leftPart != rightPart) {
+                return Integer.compare(rightPart, leftPart);
+            }
+        }
+        return right.compareToIgnoreCase(left);
+    }
+
+    private List<Integer> numericVersionParts(@NotNull String version) {
+        String[] rawParts = version.split("[^0-9]+");
+        List<Integer> parts = new ArrayList<>();
+        for (String rawPart : rawParts) {
+            if (!rawPart.isBlank()) {
+                try {
+                    parts.add(Integer.parseInt(rawPart));
+                } catch (NumberFormatException ignored) {
+                    return List.of();
+                }
+            }
+        }
+        return parts;
     }
 
     private JsonObject readJsonObject(@NotNull Path path) throws IOException {
@@ -1045,11 +1139,12 @@ public final class MinecraftServerService implements Disposable {
         @NotNull Path minecraftRoot,
         @NotNull Path gameDir,
         @NotNull Path assetsRoot,
-        @NotNull String assetIndex
+        @NotNull String assetIndex,
+        @NotNull String clientVersion
     ) {
         Map<String, String> replacements = new HashMap<>();
         replacements.put("auth_player_name", DEV_CLIENT_USERNAME);
-        replacements.put("version_name", DEFAULT_CLIENT_VERSION);
+        replacements.put("version_name", clientVersion);
         replacements.put("game_directory", gameDir.toString());
         replacements.put("assets_root", assetsRoot.toString());
         replacements.put("assets_index_name", assetIndex);
@@ -1060,8 +1155,8 @@ public final class MinecraftServerService implements Disposable {
         replacements.put("launcher_name", "EDMinecraftPlugins");
         replacements.put("launcher_version", "0.1.0");
         replacements.put("classpath", "");
-        replacements.put("natives_directory", getClientNativesDir(DEFAULT_CLIENT_VERSION).toString());
-        replacements.put("primary_jar", minecraftRoot.resolve("versions").resolve(DEFAULT_CLIENT_VERSION).resolve(DEFAULT_CLIENT_VERSION + ".jar").toString());
+        replacements.put("natives_directory", getClientNativesDir(clientVersion).toString());
+        replacements.put("primary_jar", minecraftRoot.resolve("versions").resolve(clientVersion).resolve(clientVersion + ".jar").toString());
 
         List<String> arguments = new ArrayList<>();
         String legacyArguments = getString(version, "minecraftArguments", "");
@@ -1138,6 +1233,14 @@ public final class MinecraftServerService implements Disposable {
         return System.getProperty("os.arch").contains("64");
     }
 
+    private int getRequiredJavaMajor(@NotNull JsonObject version) {
+        JsonObject javaVersion = getObject(version, "javaVersion");
+        if (javaVersion == null) {
+            return 8;
+        }
+        return getInt(javaVersion, "majorVersion", 8);
+    }
+
     private String getRequiredString(@NotNull JsonObject object, @NotNull String key, @NotNull Path source) throws IOException {
         String value = getString(object, key, "");
         if (value.isBlank()) {
@@ -1159,6 +1262,19 @@ public final class MinecraftServerService implements Disposable {
     private JsonArray getArray(@NotNull JsonObject object, @NotNull String key) {
         JsonElement element = object.get(key);
         return element != null && element.isJsonArray() ? element.getAsJsonArray() : new JsonArray();
+    }
+
+    private int getInt(@NotNull JsonObject object, @NotNull String key, int defaultValue) {
+        JsonElement element = object.get(key);
+        return element != null && element.isJsonPrimitive() ? element.getAsInt() : defaultValue;
+    }
+
+    private String selectedMinecraftVersion() {
+        String version = settings().minecraftVersion;
+        if (version == null || version.isBlank()) {
+            return DEFAULT_CLIENT_VERSION;
+        }
+        return version;
     }
 
     private MinecraftDevSettings.SettingsState settings() {
