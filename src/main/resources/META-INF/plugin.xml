@@ -1,0 +1,33 @@
+<idea-plugin>
+    <id>dev.edminecraft.plugins</id>
+    <name>ED Minecraft Plugins</name>
+    <vendor>ED</vendor>
+
+    <description><![CDATA[
+        Development helper for Minecraft plugin projects. It runs a local Spigot/Paper server,
+        prepares a small dev server folder, restarts on project file changes, and exposes
+        controls directly inside the IDE.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <projectService serviceImplementation="dev.edminecraft.plugins.settings.MinecraftDevSettings"/>
+        <projectService serviceImplementation="dev.edminecraft.plugins.server.MinecraftServerService"/>
+        <toolWindow
+            id="Minecraft Dev Server"
+            anchor="right"
+            factoryClass="dev.edminecraft.plugins.ui.MinecraftDevToolWindowFactory"
+            icon="/icons/pluginIcon.svg"/>
+    </extensions>
+
+    <actions>
+        <action
+            id="EdMinecraftPlugins.RestartServer"
+            class="dev.edminecraft.plugins.actions.RestartServerAction"
+            text="Restart Minecraft Dev Server"
+            description="Restart the configured local Minecraft development server">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>

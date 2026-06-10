@@ -1,0 +1,8 @@
+.gradle/
+.gradle-user-home/
+.intellijPlatform/
+build/
+out/
+.idea/
+.ed-minecraft-dev/
+*.iml
