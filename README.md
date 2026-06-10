@@ -1,4 +1,4 @@
-# ED Minecraft Plugins
+# Minecraft Dev Server Helper
 
 Plugin para IntelliJ IDEA 2025 pensado para acelerar o desenvolvimento de plugins Minecraft.
 

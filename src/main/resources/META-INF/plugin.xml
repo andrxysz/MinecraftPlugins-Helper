@@ -1,6 +1,6 @@
 <idea-plugin>
     <id>dev.edminecraft.plugins</id>
-    <name>ED Minecraft Plugins</name>
+    <name>Minecraft Dev Server Helper</name>
     <vendor>ED</vendor>
 
     <description><![CDATA[
